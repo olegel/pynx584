@@ -317,7 +317,8 @@ class StreamWrapper(object):
         try:
             return self.protocol.read_frame()
         except ConnectionLost as e:
-            LOG.warning('Connection terminated: %s' % e)
+            LOG.warning('Connection terminated: %s', e,
+                        extra={'error_description': 'Panel connection lost'})
             self.reconnect()
             return None
         except ReadTimeout:
@@ -334,7 +335,8 @@ class StreamWrapper(object):
         try:
             self.protocol.write_frame(data)
         except ConnectionLost:
-            LOG.warning('Failed to send frame; reconnecting')
+            LOG.warning('Failed to send frame; reconnecting',
+                        extra={'error_description': 'Panel connection lost'})
             self.reconnect()
             # Try to re-send if we reconnect so we don't lose this event
             self.protocol.write(data)
@@ -351,7 +353,8 @@ class SocketWrapper(StreamWrapper):
             self._s.settimeout(0.5)
             return True
         except (socket.error, OSError) as ex:
-            LOG.error('Failed to connect: %s' % ex)
+            LOG.error('Failed to connect: %s', ex,
+                      extra={'error_description': 'Panel connection lost'})
             self._s = None
             self.protocol = None
             return False
@@ -437,7 +440,8 @@ class NXController(object):
             with open(self._configfile, 'w') as configfile:
                 self._config.write(configfile)
         except IOError as ex:
-            LOG.error('Unable to write %s: %s' % (self._configfile, ex))
+            LOG.error('Unable to write %s: %s', self._configfile, ex,
+                      extra={'error_description': 'Cannot save configuration'})
 
     @property
     def interior_zones(self):
@@ -516,7 +520,7 @@ class NXController(object):
         if len(master_pin) < 6:
             master_pin += '00'
         if len(master_pin) != 6:
-            LOG.error('Master pin %r incorrect length' % master_pin)
+            LOG.error('Master PIN has incorrect length')
             return False
         digits = make_pin_buffer(master_pin)
         self._queue.append([0x32] + digits + [user_number])
@@ -683,28 +687,17 @@ class NXController(object):
         LOG.debug('System status received (panel id 0x%02x)' % (
             self.system.panel_id))
 
-        def _log(flag, asserted):
-            if flag not in errors:
-                fn = LOG.info
-            else:
-                if asserted:
-                    fn = LOG.error
-                else:
-                    fn = LOG.warn
-            if asserted:
-                pfx = ''
-            else:
-                pfx = 'de-'
-            msg = 'System %sasserts %s' % (pfx, flag)
-            fn(msg)
-
         deasserted = set(orig_flags) - set(self.system.status_flags)
         asserted = set(self.system.status_flags) - set(orig_flags)
 
         for flag in deasserted:
-            _log(flag, False)
+            level = logging.WARNING if flag in errors else logging.INFO
+            LOG.log(level, 'System de-asserts %s', flag)
         for flag in asserted:
-            _log(flag, True)
+            if flag in errors and flag != 'Reserved':
+                LOG.error('System asserts %s', flag, extra={'panel_fault': flag})
+            else:
+                LOG.info('System asserts %s', flag)
 
         for ext in self.extensions:
             ext.obj.system_status(self.system)
@@ -760,7 +753,8 @@ class NXController(object):
                 year=year, month=month, day=day,
                 hour=hour, minute=minute)
         except ValueError:
-            LOG.error('Log event had invalid date, or format needs to be set')
+            LOG.error('Log event had invalid date, or format needs to be set',
+                      extra={'error_description': 'Invalid panel event date'})
             return
         if self.event_log is not None:
             self.event_log.append(event, received_at)
@@ -858,9 +852,10 @@ class NXController(object):
             if hasattr(self, name):
                 try:
                     getattr(self, name)(frame)
-                except Exception as e:
-                    LOG.exception('Failed to process message type %i',
-                                  frame.msgtype)
+                except Exception:
+                    LOG.exception(
+                        'Failed to process message type %i', frame.msgtype,
+                        extra={'error_description': 'Panel message processing failed'})
             else:
                 LOG.debug('Unsupported frame type %i (0x%02x)' % (
                     frame.msgtype, frame.msgtype))
@@ -873,6 +868,7 @@ class NXController(object):
                 self.connect()
                 self.controller_loop()
             except Exception as e:
-                LOG.exception('Controller loop exited: %s' % e)
+                LOG.exception('Controller loop exited: %s', e,
+                              extra={'error_description': 'Controller loop exited'})
                 LOG.warning('Waiting 10s before reconnecting...')
                 time.sleep(10)

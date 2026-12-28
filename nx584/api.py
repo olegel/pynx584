@@ -217,7 +217,8 @@ def get_logs(latest):
     try:
         records, has_more = store.read(**params)
     except (sqlite3.Error, OSError, ValueError, OverflowError) as exc:
-        LOG.warning('Cannot read panel history: %s', exc)
+        LOG.warning('Cannot read panel history: %s', exc,
+                    extra={'error_description': 'Cannot read panel history'})
         return flask.jsonify(error='event_log_unavailable'), 503
     if latest:
         return flask.jsonify(records[0] if records else None)

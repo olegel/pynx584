@@ -6,6 +6,7 @@ import threading
 
 from nx584 import api
 from nx584 import controller
+from nx584 import error_mail
 
 LOG_FORMAT = '%(asctime)-15s %(module)s %(levelname)s %(message)s'
 
@@ -74,19 +75,20 @@ def main():
 
     if args.connect:
         host, port = args.connect.split(':')
-        ctrl = controller.NXController((host, int(port)),
-                                       args.config)
+        portspec = (host, int(port))
     elif args.serial:
-        ctrl = controller.NXController((args.serial, args.baudrate),
-                                       args.config)
+        portspec = (args.serial, args.baudrate)
     else:
         LOG.error('Either host:port or serial and baudrate are required')
         return
 
-    api.CONTROLLER = ctrl
+    # Install before the controller opens the journal or connects to the panel.
+    with error_mail.notifications(args.config):
+        ctrl = controller.NXController(portspec, args.config)
+        api.CONTROLLER = ctrl
 
-    t = threading.Thread(target=ctrl.controller_loop_safe)
-    t.daemon = True
-    t.start()
+        t = threading.Thread(target=ctrl.controller_loop_safe)
+        t.daemon = True
+        t.start()
 
-    api.app.run(debug=False, host=args.listen, port=args.port, threaded=True)
+        api.app.run(debug=False, host=args.listen, port=args.port, threaded=True)

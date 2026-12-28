@@ -131,7 +131,9 @@ it with zone names::
 
  [email]
  fromaddr = security@foo.com
- smtphost = imap.foo.com
+ smtphost = smtp.foo.com
+ # Optional comma-separated recipients for error notifications
+ # errors = ops@example.org
  
  [zones]
  # Zone names
@@ -140,6 +142,36 @@ it with zone names::
  3 = Garage Side
  4 = Garage Back
  5 = Kitchen
+
+
+Error notifications
+-------------------
+
+To receive error reports, set ``errors`` in the existing ``[email]``
+section and restart the server. It uses the same SMTP relay and sender
+as the other notifications. Omit ``errors`` or leave it empty to disable it.
+For example::
+
+ [email]
+ fromaddr = panel@example.org
+ smtphost = smtp.example.org
+ system = owner@example.org
+ errors = owner@example.org, ops@example.org
+
+* ``system`` reports panel status changes, including recovery. ``errors``
+  reports newly asserted faults such as AC failure, low battery and
+  tamper. An address in both lists receives only the system message for
+  a panel fault.
+* ``errors`` also reports panel connection failures, SQLite journal failures,
+  controller errors and REST API exceptions. Ordinary warnings and
+  HTTP 400 responses do not trigger alerts. Messages include the
+  category, local server time with UTC offset and log source. Raw log
+  messages, frames and tracebacks are excluded.
+* The server queues error mail in memory and attempts delivery at most
+  once per category every 15 minutes. Restarting resets this timer.
+  SMTP operations have a 10-second socket timeout. Failed error mail is
+  logged locally and is not retried. A stopped server or an unavailable
+  relay cannot send an alert.
 
 
 Persistent panel journal

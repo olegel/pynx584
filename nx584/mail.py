@@ -26,12 +26,10 @@ def _send_system_email(config, subject, recips, body):
     msg['From'] = fromaddr
     msg['Date'] = email.utils.formatdate()
     msg['Message-Id'] = email.utils.make_msgid('nx584')
-    for addr in recips:
-        msg['To'] = addr
+    msg['To'] = ', '.join(recips)
 
-    smtp = smtplib.SMTP(smtphost)
-    smtp.sendmail(fromaddr, recips, msg.as_string())
-    smtp.quit()
+    with smtplib.SMTP(smtphost, timeout=10) as smtp:
+        smtp.sendmail(fromaddr, recips, msg.as_string())
 
 
 def send_system_email(config, deasserted, asserted):

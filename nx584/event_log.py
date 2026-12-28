@@ -67,7 +67,8 @@ class EventLog:
     def append(self, event, received_at):
         # Snapshot only journal fields, before extensions can modify the event.
         if len(self._pending) >= MAX_PENDING:
-            LOG.error('Panel history backlog full, dropping incoming record')
+            LOG.error('Panel history backlog full, dropping incoming record',
+                      extra={'error_description': 'Panel history backlog full'})
             return
         target = event.zone_user_device
         if event.event_type in event.NONE_EVENT_CODES:
@@ -107,7 +108,8 @@ class EventLog:
         except (sqlite3.Error, OSError, ValueError, OverflowError) as exc:
             self._available = False
             self._next_maintenance = time.monotonic() + 5
-            LOG.error('Cannot write panel history, retrying in 5s: %s', exc)
+            LOG.error('Cannot write panel history, retrying in 5s: %s', exc,
+                      extra={'error_description': 'Cannot write panel history'})
             return
         self._available = True
         self._next_maintenance = (time.monotonic() + 3600
