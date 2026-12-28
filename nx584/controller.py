@@ -174,7 +174,7 @@ class NXProtocol(object):
             c = self.read(1)
             if c == byte:
                 return c
-            LOG.warning('Seeking (discarded %s %02x)' % (c, c[0]))
+            LOG.warning('Discarded byte while seeking frame start')
 
     def read_frame(self):
         """Read a whole frame from the stream.
@@ -206,20 +206,17 @@ class NXASCII(NXProtocol):
             try:
                 c = self.read(1).decode()
             except ReadTimeout:
-                LOG.error('Mid-frame read timeout (got %i: %r)' % (
-                    len(line), line))
+                LOG.error('Mid-frame read timeout after %i characters', len(line))
                 raise ConnectionLost()
             line += c
             if time.time() - start > 60:
                 LOG.error('Timeout reading a line, killing connection')
                 raise ConnectionLost()
 
-        LOG.debug('Parsing ASCII frame %r' % line.strip())
         try:
             return parse_ascii(line.strip())
-        except Exception:
-            LOG.exception('Failed to parse raw ASCII line %r' % line.strip())
-            raise ConnectionLost()
+        except ValueError:
+            raise ConnectionLost('Invalid ASCII frame') from None
 
     def write_frame(self, data):
         data = [len(data)] + data
@@ -292,6 +289,7 @@ class StreamWrapper(object):
     """
     # Only zone name, zone status, partition status and system status reads.
     RETRYABLE_REQUESTS = {0x23, 0x24, 0x26, 0x28}
+    on_disconnect = None
     on_reconnect = None
 
     def __init__(self, portspec, config):
@@ -344,6 +342,8 @@ class StreamWrapper(object):
         self.connect()
 
     def _recover(self, interrupted=None):
+        if self.on_disconnect is not None:
+            self.on_disconnect()
         self.reconnect()
         if self.on_reconnect is not None:
             self.on_reconnect(interrupted)
@@ -398,7 +398,8 @@ class SerialWrapper(StreamWrapper):
 
 
 class NXController(object):
-    def __init__(self, portspec, configfile):
+    def __init__(self, portspec, configfile, notify=mail.notify):
+        self._notify = notify
         self._portspec = portspec
         self._configfile = configfile
         self._queue_waiting = False
@@ -408,6 +409,7 @@ class NXController(object):
         self._refresh_pending = False
         self.zones = {}
         self.partitions = {}
+        self.last_alarms = {}
         self.users = {}
         self.system = model.System()
         self._received_system_status = False
@@ -428,6 +430,15 @@ class NXController(object):
         except configparser.NoOptionError:
             self._idle_time_heartbeat_seconds = 120
         try:
+            self._status_retry_seconds = self._config.getint(
+                'config', 'status_retry_seconds', fallback=15)
+            if self._status_retry_seconds < 1:
+                raise ValueError
+        except ValueError:
+            LOG.warning('Invalid status_retry_seconds, using 15 seconds')
+            self._status_retry_seconds = 15
+        self._begin_status_sync()
+        try:
             days = self._config.getint('config', 'time_sync_interval_days',
                                        fallback=0)
             if days < 0:
@@ -444,9 +455,11 @@ class NXController(object):
             self._ser = SerialWrapper(self._portspec, self._config)
         else:
             self._ser = SocketWrapper(self._portspec, self._config)
+        self._ser.on_disconnect = self._begin_status_sync
         self._ser.on_reconnect = self._refresh_after_reconnect
 
     def _refresh_after_reconnect(self, interrupted):
+        self._begin_status_sync()
         # A failed write may already have changed the panel. Check the
         # affected object even if it is outside the normal startup scan.
         requests = []
@@ -460,15 +473,40 @@ class NXController(object):
         if not self._refresh_pending:
             self._refresh_pending = True
             requests.append([0x28])
-            for number in range(1, 9):
-                if ('Valid partition %i' % number) in self.system.status_flags:
-                    requests.append([0x26, number - 1])
+            for number in self._valid_partitions():
+                requests.append([0x26, number - 1])
             max_zone = self._config.getint('config', 'max_zone', fallback=8)
             requests.extend([0x24, index] for index in range(max_zone))
 
         for request in requests:
             if request != interrupted and request not in self._queue:
                 self._queue.append(request)
+
+    def _begin_status_sync(self):
+        # Keep the previous snapshot for change notifications, but only
+        # responses from this connection count towards synchronization.
+        self.system_current = False
+        self._current_partitions = set()
+        self._next_status_retry = time.monotonic() + self._status_retry_seconds
+
+    def _valid_partitions(self):
+        return [number for number in range(1, 9)
+                if 'Valid partition %i' % number in self.system.status_flags]
+
+    def _request_missing_status(self):
+        now = time.monotonic()
+        if now < self._next_status_retry:
+            return
+        self._next_status_retry = now + self._status_retry_seconds
+        if not self.system_current:
+            missing = [[0x28]]
+        else:
+            missing = [[0x26, n - 1] for n in self._valid_partitions()
+                       if n not in self._current_partitions]
+        for request in missing:
+            if request not in self._queue:
+                self._queue.append(request)
+        return missing
 
     def _load_config(self):
         self._config = configparser.ConfigParser()
@@ -584,7 +622,7 @@ class NXController(object):
             return False
         digits = make_pin_buffer(master_pin)
         self._queue.append([0x32] + digits + [user_number])
-        LOG.debug('Sending for user info %s' % digits)
+        LOG.debug('Requesting information for user %i', user_number)
         return True
 
     def set_user_info(self, master_pin, user, changed):
@@ -594,9 +632,7 @@ class NXController(object):
         if 'pin' in changed:
             mstr_digits = make_pin_buffer(master_pin)
             user_digits = make_pin_buffer(user.pin)
-            LOG.info('Setting user %i PIN to `%s`' % (
-                user.number,
-                ''.join(str(x) for x in user.pin if x < 10)))
+            LOG.info('Updating PIN for user %i', user.number)
             self._queue.append(
                 [0x34] + mstr_digits + [user.number] + user_digits)
         return True
@@ -658,6 +694,7 @@ class NXController(object):
                  'timestamp': datetime.datetime.now().isoformat(),
                  'zone': zone.number,
                  'zone_state': zone.state,
+                 'bypassed': zone.bypassed,
                  'zone_flags': zone.condition_flags,
              }
         self.event_queue.push(event)
@@ -684,7 +721,12 @@ class NXController(object):
             email_fn(sub, msg)
 
     def process_msg_6(self, frame):
-        partition = self._get_partition(frame.data[0] + 1)
+        if len(frame.data) < 8:
+            raise ReadFailure('Incomplete partition status')
+        number = frame.data[0] + 1
+        known = number in self.partitions
+        partition = self._get_partition(number)
+        self._current_partitions.add(partition.number)
         partition.last_user = frame.data[5]
         types = frame.data[1:5] + frame.data[6:8]
         was_armed = partition.armed
@@ -695,6 +737,8 @@ class NXController(object):
                 if types[byte] & (1 << bit):
                     partition.condition_flags.append(name)
         if was_armed != partition.armed:
+            if known and partition.armed:
+                self.last_alarms.pop(partition.number, None)
             LOG.info('Partition %i %s armed' % (
                 partition.number,
                 '' if partition.armed else 'not'))
@@ -718,16 +762,16 @@ class NXController(object):
         self.event_queue.push(event)
 
         if changed:
-            mail.send_partition_email(self._config, partition,
-                                      deasserted, asserted)
+            self._notify(mail.send_partition_email, self._config, partition,
+                         deasserted, asserted)
 
             def email_status(sub, msg):
-                mail.send_partition_status_email(self._config, partition,
-                                                 'status', sub, msg)
+                self._notify(mail.send_partition_status_email, self._config,
+                             partition, 'status', sub, msg)
 
             def email_alarms(sub, msg):
-                mail.send_partition_status_email(self._config, partition,
-                                                 'alarms', sub, msg)
+                self._notify(mail.send_partition_status_email, self._config,
+                             partition, 'alarms', sub, msg)
 
             section = 'partition_%i' % partition.number
             self._send_flag_notifications(section, 'status_flags', asserted,
@@ -740,13 +784,19 @@ class NXController(object):
         errors = set(model.System.STATUS_FLAGS[1] + model.System.STATUS_FLAGS[2])
         errors.discard('Reserved')
         status = frame.data[1:10]
-        self.system.panel_id = frame.data[0]
+        if len(status) < len(model.System.STATUS_FLAGS):
+            raise ReadFailure('Incomplete system status')
         orig_flags = self.system.status_flags
-        self.system.status_flags = []
+        system = model.System()
+        system.panel_id = frame.data[0]
         for byte, flags in enumerate(model.System.STATUS_FLAGS):
             for bit, name in enumerate(flags):
                 if status[byte] & (1 << bit):
-                    self.system.status_flags.append(name)
+                    system.status_flags.append(name)
+        self.system = system
+        if not self.system_current:
+            self._next_status_retry = time.monotonic() + self._status_retry_seconds
+        self.system_current = True
         LOG.debug('System status received (panel id 0x%02x)' % (
             self.system.panel_id))
 
@@ -769,13 +819,16 @@ class NXController(object):
         # partition discovery, but only report active faults by email.
         notify = asserted if self._received_system_status else asserted & errors
         self._received_system_status = True
-        if notify or deasserted:
-            mail.send_system_email(self._config, deasserted, notify)
-
-        for i in range(1, 9):
-            if ('Valid partition %i' % i) in asserted:
+        valid = self._valid_partitions()
+        self._current_partitions.intersection_update(valid)
+        for i in valid:
+            if (('Valid partition %i' % i) in asserted and
+                    i not in self._current_partitions and
+                    [0x26, i - 1] not in self._queue):
                 LOG.debug('Requesting partition status for %i' % i)
                 self.get_partition_status(i)
+        if notify or deasserted:
+            self._notify(mail.send_system_email, self._config, deasserted, notify)
 
     def process_msg_9(self, frame):
         commands = {0x28: 'on', 0x38: 'off'}
@@ -827,15 +880,34 @@ class NXController(object):
             self.event_log.append(event, received_at)
         LOG.info('Log event: %s at %s' % (event.event_string,
                                           event.timestamp))
-        _event = {'type': 'log',
-                  'event': event.event_string,
-                  'timestamp': event.timestamp.isoformat(),
-              }
+        target_type = event.target_type
+        target = event.zone_user_device if target_type else None
+        if target_type == 'device':
+            # Only zones and users need a one-based conversion. Preserve
+            # the existing journal representation for older clients.
+            target = frame.data[3]
+        _event = {
+            'type': 'log', 'event': event.event_string,
+            'timestamp': event.timestamp.isoformat(),
+            'event_name': event.event, 'event_code': event.event_type,
+            'log_number': event.number, 'reportable': event.reportable,
+            'partition': event.partition, 'target_type': target_type,
+            'target': target,
+        }
+        if target_type == 'zone':
+            zone = self.zones.get(target)
+            _event['zone_name'] = zone.name if zone else None
+        if event.event_type in model.LogEvent.ALARM_CODES and event.partition:
+            self.last_alarms[event.partition] = {
+                'event': event.event,
+                'zone': target if target_type == 'zone' else None,
+                'timestamp': _event['timestamp'],
+            }
         self.event_queue.push(_event)
         for ext in self.extensions:
             ext.obj.log_event(event)
 
-        mail.send_log_event_mail(self._config, event)
+        self._notify(mail.send_log_event_mail, self._config, event)
 
     def process_msg_18(self, frame):
         user = self._get_user(frame.data[0])
@@ -871,6 +943,7 @@ class NXController(object):
         self.get_system_status()
 
     def controller_loop(self):
+        self._begin_status_sync()
         self.set_time()
         self.get_system_status()
 
@@ -888,6 +961,13 @@ class NXController(object):
         watchdog = time.time()
 
         while self.running:
+            due = self._request_missing_status()
+            if due:
+                # Zone traffic can keep the normal idle-time queue from
+                # running. Send one overdue read, leaving commands in order.
+                request = next(msg for msg in self._queue if msg in due)
+                self._queue.remove(request)
+                self._send(request)
             frame = self.process_next()
             if frame is None:
                 if self.event_log is not None:
@@ -902,9 +982,7 @@ class NXController(object):
                     watchdog = time.time()
                 continue
             watchdog = time.time()
-            LOG.debug('Received: %i %s (data %s)' % (frame.msgtype,
-                                                     frame.type_name,
-                                                     frame.data))
+            LOG.debug('Received: %i %s', frame.msgtype, frame.type_name)
             if frame.ack_required:
                 LOG.debug('Sending ACK')
                 self.send_ack()
@@ -935,6 +1013,7 @@ class NXController(object):
                 self.connect()
                 self.controller_loop()
             except Exception as e:
+                self._begin_status_sync()
                 LOG.exception('Controller loop exited: %s', e,
                               extra={'error_description': 'Controller loop exited'})
                 LOG.warning('Waiting 10s before reconnecting...')

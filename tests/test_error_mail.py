@@ -112,3 +112,44 @@ class TestErrorMail(unittest.TestCase):
                 release.set()
         self.assertEqual(2, self.send.call_count)
         self.assertEqual(2, len(logs.output))
+
+    def test_startup_fault_discovers_partitions_even_if_mail_fails(self):
+        self.path.write_text(self.config + 'system = ops@example.org\n')
+        with mock.patch('stevedore.extension.ExtensionManager'):
+            ctrl = controller.NXController('fakeport', str(self.path))
+        frame = mock.Mock(data=[1, 0, 0x80] + [0] * 6 + [5])
+        self.smtp.side_effect = OSError('SMTP unavailable')
+        with self.assertLogs(mail.LOG, 'WARNING'):
+            ctrl.process_msg_8(frame)
+            ctrl.process_msg_8(frame)
+        self.assertEqual([[0x26, 0], [0x26, 2]], ctrl._queue)
+        self.smtp.assert_called_once()
+
+    def test_slow_panel_mail_does_not_block_frames_or_later_mail(self):
+        self.path.write_text(self.config + 'system = ops@example.org\n')
+        started = threading.Event()
+        release = threading.Event()
+
+        def delayed_failure(*args):
+            if not started.is_set():
+                started.set()
+                release.wait(3)
+                raise OSError('SMTP unavailable')
+
+        self.send.side_effect = delayed_failure
+        with self.assertLogs(mail.LOG, 'WARNING'), \
+                mock.patch('stevedore.extension.ExtensionManager'), \
+                mail.background_notifications() as notify:
+            ctrl = controller.NXController('fakeport', str(self.path), notify)
+            try:
+                frame = mock.Mock(data=[1, 0, 0x80] + [0] * 6 + [1])
+                ctrl.process_msg_8(frame)
+                self.assertTrue(started.wait(1))
+                ctrl.process_msg_6(mock.Mock(data=[0] * 8))
+                self.assertIn(1, ctrl.partitions)
+                frame.data[2] = 0
+                ctrl.process_msg_8(frame)
+                self.assertEqual(1, self.send.call_count)
+            finally:
+                release.set()
+        self.assertEqual(2, self.send.call_count)

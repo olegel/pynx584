@@ -4,11 +4,21 @@ import logging.handlers
 import os
 import threading
 
+from werkzeug.serving import WSGIRequestHandler
+
 from nx584 import api
 from nx584 import controller
 from nx584 import error_mail
+from nx584 import mail
 
 LOG_FORMAT = '%(asctime)-15s %(module)s %(levelname)s %(message)s'
+
+
+class RequestHandler(WSGIRequestHandler):
+    def log_request(self, code='-', size='-'):
+        # Older clients include the master PIN in the query string.
+        path = getattr(self, 'path', '').partition('?')[0]
+        self.log('info', '"%s %s" %s %s', self.command, path, code, size)
 
 
 def main():
@@ -83,12 +93,13 @@ def main():
         return
 
     # Install before the controller opens the journal or connects to the panel.
-    with error_mail.notifications(args.config):
-        ctrl = controller.NXController(portspec, args.config)
+    with error_mail.notifications(args.config), mail.background_notifications() as notify:
+        ctrl = controller.NXController(portspec, args.config, notify=notify)
         api.CONTROLLER = ctrl
 
         t = threading.Thread(target=ctrl.controller_loop_safe)
         t.daemon = True
         t.start()
 
-        api.app.run(debug=False, host=args.listen, port=args.port, threaded=True)
+        api.app.run(debug=False, host=args.listen, port=args.port, threaded=True,
+                    request_handler=RequestHandler)

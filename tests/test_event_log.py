@@ -191,7 +191,7 @@ class TestPanelHistory(unittest.TestCase):
         self.receive()
         self.assertEqual('event_log_unavailable', self.get('/logs', 503)['error'])
         self.assertEqual(1, self.get('/events')['index'])
-        self.assertEqual('1.2', self.get('/version')['version'])
+        self.assertEqual('1.3', self.get('/version')['version'])
         blocked.rmdir()
         with mock.patch('time.monotonic', return_value=1e12):
             self.ctrl.event_log.maintain()
@@ -261,6 +261,9 @@ class TestPanelHistory(unittest.TestCase):
                          [r['type'] for r in live['events']])
         journal = self.get('/logs/latest')
         self.assertEqual({'type': 'log', 'event': 'Time set',
+                          'event_name': 'Time set', 'event_code': 119,
+                          'log_number': 45, 'reportable': False,
+                          'partition': None, 'target': None, 'target_type': None,
                           'timestamp': journal['timestamp']}, live['events'][2])
         self.assertEqual({'events': None, 'index': 3},
                          self.get('/events?index=3&timeout=0'))

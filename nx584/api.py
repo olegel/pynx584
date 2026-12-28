@@ -4,6 +4,7 @@ import json
 import logging
 import re
 import sqlite3
+import threading
 
 
 LOG = logging.getLogger('api')
@@ -22,12 +23,13 @@ def show_zone(zone):
     }
 
 
-def show_partition(partition):
+def show_partition(partition, last_alarm=None):
     return {
         'number': partition.number,
         'condition_flags': partition.condition_flags,
         'armed': 'Armed' in partition.condition_flags,
         'last_user': partition.last_user,
+        'last_alarm': last_alarm,
     }
 
 
@@ -57,21 +59,26 @@ def index_zones():
 
 @app.route('/partitions')
 def index_partitions():
-    try:
-        result = json.dumps({
-            'partitions': [show_partition(partition)
-                           for partition in CONTROLLER.partitions.values()]})
-        return flask.Response(result,
-                              mimetype='application/json')
-    except Exception as e:
-        LOG.exception('Failed to index partitions')
+    return flask.jsonify(partitions=[
+        show_partition(CONTROLLER.partitions[n], CONTROLLER.last_alarms.get(n))
+        for n in sorted(CONTROLLER.partitions)])
 
 
-@app.route('/command')
+@app.route('/system')
+def index_system():
+    if not CONTROLLER.system_current:
+        return flask.jsonify(error='system_status_pending'), 503
+    system = CONTROLLER.system
+    return flask.jsonify(panel_id=system.panel_id, status_flags=system.status_flags)
+
+
+@app.route('/command', methods=['GET', 'POST'])
 def command():
     args = flask.request.args
+    if any(len(args.getlist(k)) != 1 for k in args):
+        return flask.jsonify(error='Repeated command parameter'), 400
     number = args.get('partition', '1')
-    if len(args.getlist('partition')) > 1 or not re.fullmatch('[1-8]', number):
+    if not re.fullmatch('[1-8]', number):
         return flask.jsonify(error='Expected a single partition from 1 to 8'), 400
     partition = int(number)
     if args.get('cmd') == 'arm':
@@ -79,10 +86,21 @@ def command():
             CONTROLLER.arm_stay(partition)
         elif args.get('type') == 'exit':
             CONTROLLER.arm_exit(partition)
-        else:
+        elif args.get('type', 'auto') == 'auto':
             CONTROLLER.arm_auto(partition)
+        else:
+            return flask.jsonify(error='Invalid arm type'), 400
     elif args.get('cmd') == 'disarm':
-        CONTROLLER.disarm(args.get('master_pin'), partition)
+        pin = flask.request.headers.get('Master-Pin')
+        if 'master_pin' in args:
+            if pin is not None or flask.request.method != 'GET':
+                return flask.jsonify(error='Invalid PIN source'), 400
+            pin = args['master_pin']
+        if not re.fullmatch('[0-9]{4}([0-9]{2})?', pin or ''):
+            return flask.jsonify(error='Invalid PIN format'), 400
+        CONTROLLER.disarm(pin, partition)
+    else:
+        return flask.jsonify(error='Unknown command'), 400
     return flask.Response()
 
 
@@ -159,8 +177,15 @@ def put_user(user):
 
 @app.route('/events')
 def get_events():
-    index = int(flask.request.args.get('index', 0))
-    timeout = int(flask.request.args.get('timeout', 10))
+    args = flask.request.args
+    index = args.get('index', '0')
+    timeout = args.get('timeout', '10')
+    if (any(k not in ('index', 'timeout') or len(args.getlist(k)) != 1
+            for k in args) or not re.fullmatch('[0-9]{1,19}', index)
+            or not re.fullmatch('[0-9]{1,19}', timeout)
+            or int(timeout) > threading.TIMEOUT_MAX):
+        return flask.jsonify(error='Invalid event cursor or timeout'), 400
+    index, timeout = int(index), int(timeout)
     queue = CONTROLLER.event_queue
     generation = flask.request.cookies.get('nx584_events')
     index, events = queue.poll(index, timeout, generation)
@@ -241,6 +266,6 @@ def get_logs(latest):
 @app.route('/version')
 def get_version():
     return flask.Response(json.dumps(
-        {'version': '1.2',
+        {'version': '1.3',
          'last_active': int(CONTROLLER.last_active)}),
                           mimetype='application/json')

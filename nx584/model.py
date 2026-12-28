@@ -178,6 +178,7 @@ class System(object):
 
 
 class LogEvent(object):
+    ALARM_CODES = {0, 18, 19, 20, 22, 23}
     ZONE_EVENT_CODES = {
         0: 'Alarm',
         1: 'Alarm restore',
@@ -260,6 +261,27 @@ class LogEvent(object):
         self.zone_user_device = 0
         self.partition_number = 0
         self.timestamp = None
+
+    @property
+    def target_type(self):
+        if self.event_type in self.ZONE_EVENT_CODES:
+            return 'zone'
+        if self.event_type in self.USER_EVENT_CODES:
+            return 'user'
+        if self.event_type in self.DEVICE_EVENT_CODES:
+            return 'device'
+        return None
+
+    @property
+    def partition(self):
+        # Log Event (0x0A) byte 6 is zero-based only for applicable events.
+        if not 0 <= self.partition_number < 8:
+            return None
+        if (self.event_type in self.ZONE_EVENT_CODES or
+                (self.event_type in self.USER_EVENT_CODES and self.event_type != 126) or
+                self.event_type in self.ALARM_CODES or self.event_type == 125):
+            return self.partition_number + 1
+        return None
 
     @property
     def event(self):

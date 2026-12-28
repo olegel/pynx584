@@ -6,11 +6,52 @@ import email
 import email.mime
 import email.mime.text
 import email.utils
+from contextlib import contextmanager
+import logging
+import queue
 import smtplib
+import threading
+
+
+LOG = logging.getLogger(__name__)
 
 
 class MissingEmailConfig(Exception):
     pass
+
+
+def notify(send, *args):
+    """Keep configuration and delivery failures out of the panel loop."""
+    try:
+        send(*args)
+    except MissingEmailConfig:
+        return
+    except Exception:
+        LOG.warning('Failed to deliver panel notification')
+
+
+@contextmanager
+def background_notifications():
+    # One producer, with a reserved slot for the shutdown marker.
+    pending = queue.Queue(maxsize=101)
+
+    def submit(send, *args):
+        if pending.qsize() >= 100:
+            LOG.warning('Panel notification queue full, dropping notification')
+            return
+        pending.put_nowait((send, args))
+
+    def deliver():
+        for send, args in iter(pending.get, None):
+            notify(send, *args)
+
+    worker = threading.Thread(target=deliver, daemon=True)
+    worker.start()
+    try:
+        yield submit
+    finally:
+        pending.put_nowait(None)
+        worker.join(timeout=1)
 
 
 def _send_system_email(config, subject, recips, body):

@@ -124,6 +124,10 @@ it with zone names::
  # Defaults to 120 seconds
  # idle_time_heartbeat_seconds = 20
 
+ # Retry missing system and partition status after startup or reconnect.
+ # Positive integer seconds. Default 15.
+ # status_retry_seconds = 15
+
  # The controller sets the panel clock from local server time on startup.
  # Repeat every N full days (24 hours each). Use a positive integer.
  # Omit this option or set it to 0 to disable periodic updates.
@@ -182,6 +186,13 @@ For example::
   relay cannot send an alert.
 
 
+The server delivers system, partition and event notifications in a
+separate worker. SMTP delays and failures do not block panel processing.
+The in-memory queue holds up to 100 pending notifications. The server
+logs a warning and drops new notifications when the queue is full.
+Failed deliveries are logged without retry. Pending mail can be lost
+when the server stops.
+
 Panel reconnection
 ------------------
 
@@ -197,7 +208,43 @@ connection. Other interrupted writes are logged with an unknown outcome.
 The panel may already have acted on them. The server checks the affected
 zone or partition instead of replaying a bypass toggle or keypad command.
 Check the current state before issuing another command. An HTTP success
-response indicates that a command was queued, not that the panel acted on it.
+response confirms queueing only. Check the subsequent panel status for
+the result.
+
+At startup and after reconnection, the server retries missing system and
+partition reports every ``status_retry_seconds`` (default 15). It tracks
+each valid partition separately. Reports from an unused partition or
+regular zone traffic cannot suppress these retries.
+
+Panel diagnostics and API 1.3
+-----------------------------
+
+Use ``nx584_client system``, ``Client.get_system()`` or ``GET /system`` to
+read the panel identifier and active system flags. An example response
+is ``{"panel_id": 42, "status_flags": ["AC fail", "Valid partition 1"]}``.
+Until the current connection receives a system report, the endpoint
+returns HTTP 503 with ``system_status_pending``. The Python method returns
+``None`` when the endpoint is unavailable.
+
+``GET /partitions`` lists partitions in numeric order. Each entry has a
+``last_alarm`` field containing the event name, zone (when applicable)
+and timestamp, or null. The server keeps this information in memory
+until the next observed transition to armed. Restarting clears it.
+Use ``/logs`` for persistent history.
+
+Upgrade the server before the command-line client. The new client sends
+disarm requests via POST with the PIN in the ``Master-Pin`` header. It
+does not retry disarm via GET on older servers. API 1.3 still accepts
+legacy GET requests. The built-in server omits query strings from its
+access log. Legacy clients and reverse proxies may still log URLs.
+The HTTP API requires a trusted network. Sending a header does not
+encrypt the connection.
+
+The Python client accepts an optional request timeout in seconds, for
+example ``Client(url, timeout=10)``. The CLI uses 10 seconds. Long polls
+add the requested server wait to this timeout. User lookups stop retrying
+after 30 seconds. Invalid commands, arm modes and malformed event cursors
+return HTTP 400.
 
 Live events and server restarts
 -------------------------------
@@ -206,6 +253,15 @@ Live events and server restarts
 100 events of all types. Each reader sends the last returned ``index``,
 including when ``events`` is null. The index is local to this queue and
 is independent of the persistent ``/logs`` IDs.
+
+Zone events include ``bypassed``. Log events keep the existing ``event``
+and ``timestamp`` fields and include ``event_name``, ``event_code``,
+``log_number``, ``reportable``, ``partition``, ``target_type`` and ``target``.
+Zone events in the panel log also include ``zone_name`` when known.
+Live log events use one-based partition, user and zone numbers and
+the original device number. Inapplicable values are null. The SQLite
+journal and ``/logs`` retain their existing field formats, including
+the raw zero-based partition number.
 
 * An index below the current maximum returns the remaining events in
   order, starting with the oldest retained event if older ones expired.

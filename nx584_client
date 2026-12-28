@@ -51,8 +51,11 @@ def do_arm(clnt, args):
 def do_disarm(clnt, args):
     if not args.master:
         print('Master pin required')
-        return
-    clnt.disarm(args.master, args.partition if args.partition is not None else 1)
+        return 1
+    partition = args.partition if args.partition is not None else 1
+    if not clnt.disarm(args.master, partition):
+        print('Disarm request rejected. Check the PIN format and server version.')
+        return 1
 
 
 def do_summary(clnt, args):
@@ -112,6 +115,9 @@ def do_user_summary(clnt, args):
         return
     for i in range(0, args.user):
         user = clnt.get_user(args.master, i + 1)
+        if user is None:
+            print('Unable to fetch user %i' % (i + 1))
+            return
         t.add_row([user['number'], user['pin'],
                    'Master / Program' in user['authority_flags']])
     print(t)
@@ -154,13 +160,13 @@ def do_alive(clnt, args):
 def main():
     args = parse_args()
     url = 'http://%s:%s' % tuple(args.host.split(':', 1))
-    clnt = client.Client(url)
+    clnt = client.Client(url, timeout=10)
     if args.command == 'list':
         do_list(clnt, args)
     elif args.command in ['arm', 'arm-stay', 'arm-exit', 'arm-auto']:
         do_arm(clnt, args)
     elif args.command == 'disarm':
-        do_disarm(clnt, args)
+        return do_disarm(clnt, args)
     elif args.command == 'partitions':
         do_list_partitions(clnt, args)
     elif args.command == 'summary':
@@ -179,6 +185,12 @@ def main():
         do_events(clnt, args)
     elif args.command == 'version':
         do_version(clnt, args)
+    elif args.command == 'system':
+        system = clnt.get_system()
+        if system is None:
+            print('System status unavailable')
+            return 1
+        pprint.pprint(system)
     elif args.command == 'alive':
         return do_alive(clnt, args)
 
