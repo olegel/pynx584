@@ -157,13 +157,19 @@ def put_user(user):
 def get_events():
     index = int(flask.request.args.get('index', 0))
     timeout = int(flask.request.args.get('timeout', 10))
-    events = CONTROLLER.event_queue.get(index, timeout=timeout)
+    queue = CONTROLLER.event_queue
+    generation = flask.request.cookies.get('nx584_events')
+    index, events = queue.poll(index, timeout, generation)
     if events:
-        index = events[-1].number
         events = [event.payload for event in events]
-    return flask.Response(json.dumps({'events': events,
-                                      'index': index}),
-                          mimetype='application/json')
+    response = flask.jsonify(events=events, index=index)
+    response.cache_control.no_store = True
+    # A requests.Session keeps this across reconnects, even if the new
+    # queue has already reached the old index. No per-client server state.
+    if generation != queue.generation:
+        response.set_cookie('nx584_events', queue.generation,
+                            path='/events', httponly=True)
+    return response
 
 
 def _log_parameters(args, latest):

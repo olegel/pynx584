@@ -1,4 +1,5 @@
 import threading
+import uuid
 
 
 class Event(object):
@@ -12,40 +13,40 @@ class Event(object):
 
 class EventQueue(object):
     def __init__(self, length, start=0):
+        self.generation = uuid.uuid4().hex
         self._queue = []
-        self._queue_lock = threading.Lock()
         self._length = length
-        self._index = start
         self._condition = threading.Condition()
-        self._min = start
         self._max = start
 
     def push(self, thing):
-        self._condition.acquire()
-        self._max += 1
-        self._queue.append(Event(self._max, thing))
-        self._queue = self._queue[0 - self._length:]
-        self._min = self._queue[0].number
-        self._condition.notify_all()
-        self._condition.release()
+        with self._condition:
+            self._max += 1
+            self._queue.append(Event(self._max, thing))
+            self._queue = self._queue[-self._length:]
+            self._condition.notify_all()
 
     @property
     def current(self):
         return self._max
 
     def get(self, index, timeout=None):
-        self._condition.acquire()
+        return self.poll(index, timeout)[1]
 
-        data_available = lambda: index < self._min or self._max > index
+    def poll(self, index, timeout=None, generation=None):
+        """Return the next cursor and events from one locked snapshot."""
+        with self._condition:
+            if index > self._max or (generation is not None and
+                                     generation != self.generation):
+                # NX584Watcher discards its first response on reconnect.
+                # Leave every retained event for the following request.
+                return self._max - len(self._queue), None
 
-        if not data_available():
-            self._condition.wait(timeout)
-        the_index = index - self._min + 1
-        if the_index < 0:
-            the_index = 0
-        if data_available():
-            result = self._queue[the_index:]
-        else:
-            result = None
-        self._condition.release()
-        return result
+            if index == self._max:
+                self._condition.wait(timeout)
+            if index == self._max or not self._queue:
+                return self._max, None
+
+            # An evicted cursor starts at the oldest remaining event.
+            offset = max(0, index + 1 - self._queue[0].number)
+            return self._max, self._queue[offset:]

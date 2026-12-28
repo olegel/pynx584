@@ -235,6 +235,18 @@ class TestPanelHistory(unittest.TestCase):
                 self.assertIn(result.result(), (1, 2))
         self.assertEqual(2, latest())
 
+    def test_live_reset_does_not_reset_journal(self):
+        self.start()
+        self.receive()
+        self.assertEqual(1, self.get('/events?timeout=0')['index'])
+        self.start()
+        self.receive(number=46)
+        self.assertEqual({'events': None, 'index': 0},
+                         self.get('/events?index=1&timeout=0'))
+        self.assertEqual(1, self.get('/events?index=0&timeout=0')['index'])
+        logs = self.get('/logs?after_id=1')['logs']
+        self.assertEqual([(2, 46)], [(r['id'], r['number']) for r in logs])
+
     def test_live_api_and_non_journal_messages(self):
         self.start()
         frame = controller.NXFrame()

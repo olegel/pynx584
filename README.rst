@@ -176,6 +176,48 @@ For example::
   relay cannot send an alert.
 
 
+Live events and server restarts
+-------------------------------
+
+``GET /events?index=0&timeout=60`` reads the in-memory queue of up to
+100 events of all types. Each reader sends the last returned ``index``,
+including when ``events`` is null. The index is local to this queue and
+is independent of the persistent ``/logs`` IDs.
+
+* An index below the current maximum returns the remaining events in
+  order, starting with the oldest retained event if older ones expired.
+  Reading does not consume events for other clients.
+* At the current maximum the server waits for a new event or the timeout
+  in seconds. A timeout returns ``events: null`` and the same index.
+* An index above the maximum indicates a stale cursor. The server
+  immediately returns a single empty response with the index just before
+  the oldest retained event (zero for a new empty queue). For example,
+  after a restart from index 1773 with 18 events already queued::
+
+    GET /events?index=1773&timeout=60
+    {"events": null, "index": 0}
+
+  The next request at zero returns events 1 through 18 plus any newer
+  events still retained. If the queue is empty, the next request waits
+  normally. This lets Home Assistant's NX584Watcher discard its first
+  successful response after a connection error without skipping the first
+  available zone update.
+
+The server sets an HTTP-only session cookie named ``nx584_events`` on
+``/events``. It identifies the queue, not the reader. The standard
+pynx584 client keeps it in its HTTP session. A changed queue triggers
+the same reset even if a rapid restart has already brought the index
+back to or past its previous value. No HA configuration change is needed.
+
+Without a previous cookie (including the first upgrade from an older
+server), a valid index alone cannot distinguish a restart from an ordinary
+poll. In that case the server honors the supplied index. A connection
+interruption without a queue change is also indistinguishable from normal
+polling, so a client discarding a batch can miss updates. Events from the
+previous process and events evicted from memory cannot be recovered via
+``/events``.
+
+
 Persistent panel journal
 ------------------------
 
