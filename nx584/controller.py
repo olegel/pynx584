@@ -129,7 +129,10 @@ class NXProtocol(object):
         :raises: ConnectionLost if something goes wrong
         """
         if hasattr(self.stream, 'read'):
-            r = self.stream.read(n)
+            try:
+                r = self.stream.read(n)
+            except OSError as exc:
+                raise ConnectionLost() from exc
             if r == b'':
                 raise ReadTimeout()
             return r
@@ -151,15 +154,16 @@ class NXProtocol(object):
 
         :raises: ConnectionLost if something goes wrong
         """
-        if hasattr(self.stream, 'write'):
-            self.stream.write(data)
-        elif hasattr(self.stream, 'send'):
-            try:
-                self.stream.send(data)
-            except (socket.error, OSError):
-                raise ConnectionLost()
-        else:
-            raise ConnectionLost('What is this stream?')
+        try:
+            if hasattr(self.stream, 'write'):
+                if self.stream.write(data) != len(data):
+                    raise ConnectionLost('Incomplete frame write')
+            elif hasattr(self.stream, 'sendall'):
+                self.stream.sendall(data)
+            else:
+                raise ConnectionLost('What is this stream?')
+        except OSError as exc:
+            raise ConnectionLost() from exc
 
     def discard_until(self, byte):
         """Reads any unexpected data until we encounter an expected byte.
@@ -286,6 +290,10 @@ class StreamWrapper(object):
     This mostly just manages connecting, reconnecting, and some error handling,
     transparent to the protocol (ASCII or Binary) being used.
     """
+    # Only zone name, zone status, partition status and system status reads.
+    RETRYABLE_REQUESTS = {0x23, 0x24, 0x26, 0x28}
+    on_reconnect = None
+
     def __init__(self, portspec, config):
         self._portspec = portspec
         self._config = config
@@ -303,7 +311,12 @@ class StreamWrapper(object):
     def connect(self):
         sleep_time = 0
         while True:
-            connected = self._connect()
+            try:
+                connected = self._connect()
+            except OSError as exc:
+                LOG.error('Failed to connect: %s', exc,
+                          extra={'error_description': 'Panel connection lost'})
+                connected = False
             if connected:
                 if self._use_binary_protocol:
                     self.protocol = NXBinary(self._s)
@@ -311,14 +324,29 @@ class StreamWrapper(object):
                     self.protocol = NXASCII(self._s)
                 LOG.info('Connected')
                 return True
+            self._close()
             sleep_time = min(60, sleep_time + 5)
             LOG.debug('Waiting %i sec before retry...' % sleep_time)
             time.sleep(sleep_time)
 
+    def _close(self):
+        if self._s is not None:
+            try:
+                self._s.close()
+            except OSError as exc:
+                LOG.warning('Failed to close panel connection: %s', exc)
+        self._s = None
+        self.protocol = None
+
     def reconnect(self):
-        self._s.close()
+        self._close()
         time.sleep(10)
         self.connect()
+
+    def _recover(self, interrupted=None):
+        self.reconnect()
+        if self.on_reconnect is not None:
+            self.on_reconnect(interrupted)
 
     def read_frame_raw(self):
         """Read a raw frame from the stream.
@@ -328,55 +356,45 @@ class StreamWrapper(object):
         """
         try:
             return self.protocol.read_frame()
-        except ConnectionLost as e:
+        except (ConnectionLost, UnicodeDecodeError) as e:
             LOG.warning('Connection terminated: %s', e,
                         extra={'error_description': 'Panel connection lost'})
-            self.reconnect()
+            self._recover()
             return None
         except ReadTimeout:
             return None
-        except UnicodeDecodeError as e:
-            LOG.error('Failed to decode a line; reconnecting: %s' % e)
-            return None
 
     def write_frame_raw(self, data):
-        """Writes a frame to the stream.
-
-        NOTE: length and checksum values are added automatically.
-        """
-        try:
-            self.protocol.write_frame(data)
-        except ConnectionLost:
-            LOG.warning('Failed to send frame; reconnecting',
-                        extra={'error_description': 'Panel connection lost'})
-            self.reconnect()
-            # Try to re-send if we reconnect so we don't lose this event
-            self.protocol.write(data)
+        """Retry a read request once, always encoding it on the new stream."""
+        for attempt in range(2):
+            try:
+                self.protocol.write_frame(data)
+                return
+            except ConnectionLost:
+                retry = attempt == 0 and data[0] in self.RETRYABLE_REQUESTS
+                LOG.warning('Connection lost sending 0x%02X, %s', data[0],
+                            'retrying after reconnect' if retry else
+                            'outcome unknown, not replaying',
+                            extra={'error_description': 'Panel connection lost'})
+                self._recover(data)
+                if not retry:
+                    raise
 
 
 class SocketWrapper(StreamWrapper):
     def _connect(self):
-        if self._s:
-            self._s.close()
-        try:
-            self._s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            LOG.debug('Connecting...')
-            self._s.connect(self._portspec)
-            self._s.settimeout(0.5)
-            return True
-        except (socket.error, OSError) as ex:
-            LOG.error('Failed to connect: %s', ex,
-                      extra={'error_description': 'Panel connection lost'})
-            self._s = None
-            self.protocol = None
-            return False
+        self._s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._s.settimeout(10)
+        self._s.connect(self._portspec)
+        self._s.settimeout(0.5)
+        return True
 
 
 class SerialWrapper(StreamWrapper):
     def _connect(self):
         port, baudrate = self._portspec
-        self._s = serial.Serial(port, baudrate, timeout=0.25)
-        return self._s.isOpen();
+        self._s = serial.Serial(port, baudrate, timeout=0.25, write_timeout=1)
+        return self._s.is_open
 
 
 class NXController(object):
@@ -387,6 +405,7 @@ class NXController(object):
         self._queue_should_wait = False
         self._queue = []
         self.last_active = 0
+        self._refresh_pending = False
         self.zones = {}
         self.partitions = {}
         self.users = {}
@@ -425,7 +444,31 @@ class NXController(object):
             self._ser = SerialWrapper(self._portspec, self._config)
         else:
             self._ser = SocketWrapper(self._portspec, self._config)
-            LOG.info('Connected')
+        self._ser.on_reconnect = self._refresh_after_reconnect
+
+    def _refresh_after_reconnect(self, interrupted):
+        # A failed write may already have changed the panel. Check the
+        # affected object even if it is outside the normal startup scan.
+        requests = []
+        if interrupted and interrupted[0] == 0x3F:
+            requests.append([0x24, interrupted[1]])
+        elif interrupted and interrupted[0] in (0x3C, 0x3D, 0x3E):
+            mask = interrupted[2] if interrupted[0] == 0x3D else interrupted[-1]
+            requests.extend([0x26, bit] for bit in range(8) if mask & (1 << bit))
+
+        # A flapping link must not generate an endless stream of refreshes.
+        if not self._refresh_pending:
+            self._refresh_pending = True
+            requests.append([0x28])
+            for number in range(1, 9):
+                if ('Valid partition %i' % number) in self.system.status_flags:
+                    requests.append([0x26, number - 1])
+            max_zone = self._config.getint('config', 'max_zone', fallback=8)
+            requests.extend([0x24, index] for index in range(max_zone))
+
+        for request in requests:
+            if request != interrupted and request not in self._queue:
+                self._queue.append(request)
 
     def _load_config(self):
         self._config = configparser.ConfigParser()
@@ -469,19 +512,23 @@ class NXController(object):
         data = self._ser.read_frame_raw()
         if not data:
             return None
-        self.last_active = time.time()
         try:
             frame = NXFrame.decode_line(data)
         except ReadFailure as e:
             LOG.error(str(e))
             return None
+        self.last_active = time.time()
+        self._refresh_pending = False
         return frame
 
     def _send(self, data):
         try:
             self._ser.write_frame_raw(data)
+        except ConnectionLost:
+            # The stream already reconnected and reported the uncertain send.
+            return
         except Exception:
-            LOG.exception('Failed to send frame %r' % data)
+            LOG.exception('Failed to send frame 0x%02X', data[0])
 
     def send_ack(self):
         self._send([0x1D])
@@ -817,7 +864,7 @@ class NXController(object):
                 return
             self.set_time()
         msg = self._queue.pop(0)
-        LOG.debug('Sending queued %s' % msg)
+        LOG.debug('Sending queued frame 0x%02X', msg[0])
         self._send(msg)
 
     def generate_heartbeat_activity(self):

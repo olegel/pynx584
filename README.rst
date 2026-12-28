@@ -182,6 +182,23 @@ For example::
   relay cannot send an alert.
 
 
+Panel reconnection
+------------------
+
+After a TCP or serial connection loss, the server reconnects and requests
+the system status, previously reported valid partitions and zones through
+``max_zone``. Repeated disconnects before a valid frame arrives do not
+start additional full scans. Only successfully decoded frames update
+``last_active``.
+
+If a write fails, the server retries a zone name or status request, a
+partition status request or a system status request once on the new
+connection. Other interrupted writes are logged with an unknown outcome.
+The panel may already have acted on them. The server checks the affected
+zone or partition instead of replaying a bypass toggle or keypad command.
+Check the current state before issuing another command. An HTTP success
+response indicates that a command was queued, not that the panel acted on it.
+
 Live events and server restarts
 -------------------------------
 
