@@ -450,8 +450,8 @@ class NXController(object):
 
     @property
     def interior_bypassed(self):
-        return all(['Inhibit' in x.condition_flags
-                    for x in self.interior_zones])
+        return all('Bypass' in zone.condition_flags
+                   for zone in self.interior_zones)
 
     def process_next(self):
         data = self._ser.read_frame_raw()
@@ -573,13 +573,15 @@ class NXController(object):
         # Zone Status
         zone = self._get_zone(frame.data[0] + 1)
         condition = frame.data[5]
+        memory = frame.data[6] if len(frame.data) > 6 else 0
         types = frame.data[2:5]
         zone.state = bool(condition & 0x01)
 
-        zone.condition_flags = []
-        for index, string in enumerate(model.Zone.STATUS_FLAGS):
-            if condition & (1 << index):
-                zone.condition_flags.append(string)
+        zone.condition_flags = [
+            name for value, flags in ((condition, model.Zone.STATUS_FLAGS),
+                                      (memory, model.Zone.MEMORY_FLAGS))
+            for bit, name in enumerate(flags) if value & (1 << bit)
+        ]
 
         zone.type_flags = []
         for byte, flags in enumerate(model.Zone.TYPE_FLAGS):

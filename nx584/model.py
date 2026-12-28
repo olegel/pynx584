@@ -68,9 +68,12 @@ MSG_TYPES = [
 
 
 class Zone(object):
+    # Zone Status (0x04), condition bytes 1 and 2, least significant bit first.
     STATUS_FLAGS = [
-        'Faulted', 'Trouble', 'Bypass', 'Inhibit', 'Low battery',
-        'Loss of supervision', 'Reserved',]
+        'Faulted', 'Tampered', 'Trouble', 'Bypass', 'Inhibit',
+        'Low battery', 'Loss of supervision', 'Reserved',
+    ]
+    MEMORY_FLAGS = ['Alarm memory', 'Bypass memory']
 
     TYPE_FLAGS = [
         ['Fire', '24 hour', 'Key-switch', 'Follower',

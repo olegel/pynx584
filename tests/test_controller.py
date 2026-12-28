@@ -5,7 +5,7 @@ import unittest
 import tempfile
 from unittest import mock
 
-from nx584 import controller
+from nx584 import api, controller
 
 TESTFRAME = [1, 0x7e, 2, 0x7d, 3]
 logging.basicConfig(level=logging.DEBUG)
@@ -85,6 +85,66 @@ class TestController(unittest.TestCase):
         with mock.patch('stevedore.extension.ExtensionManager'):
             self.ctrl = controller.NXController(
                 'fakeport', str(Path(directory.name) / 'config.ini'))
+
+    def _zone_status(self, condition, memory=0, zone=1, interior=False):
+        frame = controller.NXFrame()
+        frame.data = [zone - 1, 1, 0x40 if interior else 0, 0, 0, condition]
+        if memory is not None:
+            frame.data.append(memory)
+        self.ctrl.process_msg_4(frame)
+        return self.ctrl.zones[zone]
+
+    def test_zone_condition_bits(self):
+        for mask, flag in ((0x01, 'Faulted'), (0x02, 'Tampered'),
+                           (0x04, 'Trouble'), (0x08, 'Bypass'),
+                           (0x10, 'Inhibit'), (0x20, 'Low battery'),
+                           (0x40, 'Loss of supervision'), (0x80, 'Reserved')):
+            with self.subTest(mask=mask):
+                zone = self._zone_status(mask)
+                self.assertEqual([flag], zone.condition_flags)
+                self.assertEqual(mask == 0x01, zone.state)
+                self.assertEqual(mask in (0x08, 0x10), zone.bypassed)
+
+    def test_zone_memory_is_not_live_state(self):
+        for memory, flags in ((0x01, ['Alarm memory']),
+                              (0x02, ['Bypass memory']), (0xfc, [])):
+            with self.subTest(memory=memory):
+                zone = self._zone_status(0, memory)
+                self.assertEqual(flags, zone.condition_flags)
+                self.assertFalse(zone.state)
+                self.assertFalse(zone.bypassed)
+
+    def test_zone_short_status_clears_previous_flags(self):
+        self._zone_status(0x09, 0x03)
+        zone = self._zone_status(0, memory=None)
+        self.assertEqual([], zone.condition_flags)
+        self.assertFalse(zone.state)
+        self.assertFalse(zone.bypassed)
+
+    def test_interior_bypassed_requires_actual_bypass(self):
+        self._zone_status(0x08, zone=1, interior=True)
+        self._zone_status(0x10, zone=2, interior=True)
+        self.assertFalse(self.ctrl.interior_bypassed)
+        self._zone_status(0x08, zone=2, interior=True)
+        self.assertTrue(self.ctrl.interior_bypassed)
+
+    def test_zone_status_api_and_event_snapshots(self):
+        with mock.patch.object(api, 'CONTROLLER', self.ctrl):
+            http = api.app.test_client()
+            self._zone_status(0x05, 0x03)
+            zone = http.get('/zones').get_json()['zones'][0]
+            flags = ['Faulted', 'Trouble', 'Alarm memory', 'Bypass memory']
+            self.assertEqual(flags, zone['condition_flags'])
+            self.assertTrue(zone['state'])
+            self.assertFalse(zone['bypassed'])
+
+            self._zone_status(0x08)
+            zone = http.get('/zones').get_json()['zones'][0]
+            self.assertTrue(zone['bypassed'])
+            events = http.get('/events?timeout=0').get_json()['events']
+            self.assertEqual([flags, ['Bypass']],
+                             [e['zone_flags'] for e in events])
+            self.assertEqual([True, False], [e['zone_state'] for e in events])
 
     def _clock_controller(self, interval):
         with tempfile.TemporaryDirectory() as directory:
