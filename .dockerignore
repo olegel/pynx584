@@ -8,3 +8,6 @@
 !.docker/entrypoint.sh
 **/__pycache__/
 **/*.ini
+**/*.conf
+**/*.db
+**/*.db-*

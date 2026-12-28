@@ -8,9 +8,10 @@ services:
       context: .
       dockerfile: .docker/Dockerfile
     volumes:
+      - nx584-data:/config
       - type: bind
         source: ${NX584_CONFIG_FILE:-./config.ini}
-        target: /config.ini
+        target: /config/nx584.conf
         bind:
           create_host_path: false
     restart: unless-stopped
@@ -21,7 +22,10 @@ services:
       # - SERIAL=/dev/ttyS0
       # - BAUD=38400
       # - CONNECT=192.168.1.101:23
-      - CONFIG=/config.ini
+      - CONFIG=/config/nx584.conf
       # Use the time zone of the alarm panel for clock synchronization.
       # - TZ=Europe/Riga
     network_mode: bridge
+
+volumes:
+  nx584-data:

@@ -10,6 +10,7 @@ import time
 
 import stevedore.extension
 
+from nx584 import event_log
 from nx584 import event_queue
 from nx584 import mail
 from nx584 import model
@@ -381,6 +382,7 @@ class NXController(object):
         LOG.info('Loaded extensions %s' % ext_mgr.names())
         self._load_config()
         self.event_queue = event_queue.EventQueue(100)
+        self.event_log = event_log.from_config(self._config, self._configfile)
         try:
             self.zone_name_update = self._config.getboolean('config', 'zone_name_update')
         except configparser.NoOptionError:
@@ -730,6 +732,7 @@ class NXController(object):
             ext.obj.device_command(house, unit, cmd)
 
     def process_msg_10(self, frame):
+        received_at = datetime.datetime.now().astimezone()
         event = model.LogEvent()
         event.number = frame.data[0]
         event.log_size = frame.data[1]
@@ -748,11 +751,10 @@ class NXController(object):
 
         hour = frame.data[7]
         minute = frame.data[8]
-        now = datetime.datetime.now()
-        if month > now.month:
-            year = now.year - 1
+        if month > received_at.month:
+            year = received_at.year - 1
         else:
-            year = now.year
+            year = received_at.year
         try:
             event.timestamp = datetime.datetime(
                 year=year, month=month, day=day,
@@ -760,6 +762,8 @@ class NXController(object):
         except ValueError:
             LOG.error('Log event had invalid date, or format needs to be set')
             return
+        if self.event_log is not None:
+            self.event_log.append(event, received_at)
         LOG.info('Log event: %s at %s' % (event.event_string,
                                           event.timestamp))
         _event = {'type': 'log',
@@ -825,6 +829,8 @@ class NXController(object):
         while self.running:
             frame = self.process_next()
             if frame is None:
+                if self.event_log is not None:
+                    self.event_log.maintain()
                 if time.time() - watchdog < self._idle_time_heartbeat_seconds:
                     self._run_queue()
                 else:

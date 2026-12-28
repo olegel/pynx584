@@ -1,6 +1,9 @@
+import datetime
 import flask
 import json
 import logging
+import re
+import sqlite3
 
 
 LOG = logging.getLogger('api')
@@ -161,6 +164,67 @@ def get_events():
     return flask.Response(json.dumps({'events': events,
                                       'index': index}),
                           mimetype='application/json')
+
+
+def _log_parameters(args, latest):
+    allowed = {'from', 'to', 'event_type'}
+    if not latest:
+        allowed.update(('limit', 'after_id', 'before_id'))
+    for key in args:
+        if key not in allowed or len(args.getlist(key)) != 1:
+            raise ValueError('Unknown or repeated query parameter')
+    if 'after_id' in args and 'before_id' in args:
+        raise ValueError('Use only one of after_id and before_id')
+
+    params = {'limit': 1 if latest else 100}
+    for key, minimum, maximum in (
+            ('limit', 1, 1000), ('after_id', 0, 2**63 - 1),
+            ('before_id', 1, 2**63 - 1), ('event_type', 0, 127)):
+        if key in args:
+            value = args[key]
+            if (not re.fullmatch('[0-9]{1,19}', value) or
+                    not minimum <= int(value) <= maximum):
+                raise ValueError('%s must be an integer from %d to %d' %
+                                 (key, minimum, maximum))
+            params[key] = int(value)
+
+    for key, name in (('from', 'start'), ('to', 'end')):
+        if key in args:
+            value = args[key]
+            try:
+                if not re.fullmatch(
+                        r'[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}(:[0-9]{2})?)?',
+                        value):
+                    raise ValueError
+                params[name] = datetime.datetime.fromisoformat(value).isoformat()
+            except ValueError:
+                raise ValueError('%s must be a local panel date or datetime' % key)
+    if 'start' in params and 'end' in params and params['start'] >= params['end']:
+        raise ValueError('from must be earlier than to')
+    return params
+
+
+@app.route('/logs', defaults={'latest': False})
+@app.route('/logs/latest', defaults={'latest': True})
+def get_logs(latest):
+    try:
+        params = _log_parameters(flask.request.args, latest)
+    except ValueError as exc:
+        return flask.jsonify(error='invalid_query', message=str(exc)), 400
+    store = CONTROLLER.event_log
+    if store is None:
+        return flask.jsonify(error='event_log_disabled'), 503
+    try:
+        records, has_more = store.read(**params)
+    except (sqlite3.Error, OSError, ValueError, OverflowError) as exc:
+        LOG.warning('Cannot read panel history: %s', exc)
+        return flask.jsonify(error='event_log_unavailable'), 503
+    if latest:
+        return flask.jsonify(records[0] if records else None)
+    last_id = params.get('after_id', params.get('before_id'))
+    if records:
+        last_id = records[-1]['id']
+    return flask.jsonify(logs=records, last_id=last_id, has_more=has_more)
 
 
 @app.route('/version')

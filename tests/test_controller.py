@@ -80,9 +80,11 @@ def get_wrapper(config):
 
 class TestController(unittest.TestCase):
     def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
         with mock.patch('stevedore.extension.ExtensionManager'):
-            with tempfile.NamedTemporaryFile() as f:
-                self.ctrl = controller.NXController('fakeport', f.name)
+            self.ctrl = controller.NXController(
+                'fakeport', str(Path(directory.name) / 'config.ini'))
 
     def _clock_controller(self, interval):
         with tempfile.TemporaryDirectory() as directory:

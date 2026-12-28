@@ -2,3 +2,5 @@
 *.pyc
 /config.ini
 /.env
+nx584-events.db
+nx584-events.db-*
