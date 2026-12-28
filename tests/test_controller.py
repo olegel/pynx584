@@ -1,5 +1,6 @@
 import io
 import logging
+from pathlib import Path
 import unittest
 import tempfile
 from unittest import mock
@@ -82,6 +83,56 @@ class TestController(unittest.TestCase):
         with mock.patch('stevedore.extension.ExtensionManager'):
             with tempfile.NamedTemporaryFile() as f:
                 self.ctrl = controller.NXController('fakeport', f.name)
+
+    def _clock_controller(self, interval):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'config.ini'
+            config.write_text('[config]\ntime_sync_interval_days = %s\n'
+                              % interval)
+            with mock.patch('stevedore.extension.ExtensionManager'):
+                return controller.NXController('fakeport', str(config))
+
+    def test_periodic_time_sync(self):
+        ctrl = self._clock_controller(2)
+        day = 86400
+        with mock.patch.object(controller.time, 'monotonic') as clock, \
+                mock.patch.object(ctrl, '_send') as send:
+            clock.return_value = 10
+            ctrl.set_time()
+            ctrl._run_queue()
+            clock.return_value = 10 + 2 * day - 1
+            ctrl._run_queue()
+            self.assertEqual(1, send.call_count)
+
+            clock.return_value += 1
+            ctrl.get_system_status()
+            ctrl._run_queue()
+            send.assert_called_with([0x28])
+            ctrl._run_queue()
+            ctrl._run_queue()
+            self.assertEqual(3, send.call_count)
+            self.assertEqual(0x3B, send.call_args[0][0][0])
+
+            clock.return_value += 2 * day
+            ctrl._run_queue()
+            self.assertEqual(4, send.call_count)
+
+    def test_periodic_time_sync_disabled(self):
+        for ctrl in (self.ctrl, self._clock_controller(0)):
+            with mock.patch.object(controller.time, 'monotonic') as clock, \
+                    mock.patch.object(ctrl, '_send') as send:
+                clock.return_value = 0
+                ctrl.set_time()
+                ctrl._run_queue()
+                clock.return_value = 365 * 86400
+                ctrl._run_queue()
+                send.assert_called_once()
+
+    def test_invalid_time_sync_interval(self):
+        for value in ('-1', 'invalid', '1.5'):
+            with self.subTest(value=value), self.assertLogs('controller', 'WARNING'):
+                ctrl = self._clock_controller(value)
+                self.assertEqual(0, ctrl._time_sync_interval)
 
     def _run_until_idle(self):
         def stop():

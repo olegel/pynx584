@@ -390,6 +390,17 @@ class NXController(object):
                 'config', 'idle_time_heartbeat_seconds')
         except configparser.NoOptionError:
             self._idle_time_heartbeat_seconds = 120
+        try:
+            days = self._config.getint('config', 'time_sync_interval_days',
+                                       fallback=0)
+            if days < 0:
+                raise ValueError
+        except ValueError:
+            LOG.warning('Invalid time_sync_interval_days, expected a '
+                        'non-negative integer. Periodic clock sync disabled.')
+            days = 0
+        self._time_sync_interval = days * 86400
+        self._last_time_sync = None
 
     def connect(self):
         if '/' in self._portspec[0] or 'COM' in self._portspec[0]:
@@ -490,6 +501,7 @@ class NXController(object):
 
     def set_time(self):
         now = datetime.datetime.now()
+        self._last_time_sync = time.monotonic()
         self._queue.append([0x3B,
                             now.year - 2000,
                             now.month,
@@ -781,7 +793,11 @@ class NXController(object):
 
     def _run_queue(self):
         if not self._queue:
-            return
+            # Build the clock command only when it can be sent immediately.
+            if (not self._time_sync_interval or self._last_time_sync is None or
+                    time.monotonic() - self._last_time_sync < self._time_sync_interval):
+                return
+            self.set_time()
         msg = self._queue.pop(0)
         LOG.debug('Sending queued %s' % msg)
         self._send(msg)

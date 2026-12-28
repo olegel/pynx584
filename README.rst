@@ -56,31 +56,19 @@ Once that is running, you should be able to do something like this::
  
 Install via Docker Compose
 **************************
-Before creating the Docker container, you need to define how you connect to the panel (local serial port, or a Serial-over-LAN device (i.e. a TCP socket)) in the :code:`docker-compose.yml` file. Uncomment and edit the :code:`environment` section to fit your needs::
+In ``docker-compose.yml``, set ``CONNECT`` for TCP or configure ``SERIAL``,
+``BAUD`` and the device mapping for a serial port. Set ``TZ`` to the panel's
+local time zone, for example ``Europe/Riga``.
 
- version: "3.2"
+Create a writable ``config.ini`` beside ``docker-compose.yml`` before starting
+Compose. An empty file is sufficient for the defaults. To use an existing
+file elsewhere, set ``NX584_CONFIG_FILE`` in the shell or in a Compose
+``.env`` file, for example ``NX584_CONFIG_FILE=../config.ini``. Compose mounts
+that file at ``/config.ini`` so zone names persist across container rebuilds.
 
- services:
-   pynx584:
-     container_name: pynx584
-     image: kk7ds/pynx584
-     build:
-       context: .docker
-       dockerfile: Dockerfile
-     restart: unless-stopped
-     ports:
-       - 5007:5007
-     environment:
-       # Uncomment these as needed, depending on how you connect to the panel (via Serial or TCP Socket)
-       # - SERIAL=/dev/ttyS0
-       # - BAUD=38400
-       # - CONNECT=192.168.1.101:23
+Build the server from the checkout and start it on port 5007::
 
-To build the image, create the Docker container and then run it, make sure you're at the root of the checked out repo and run::
-
- # docker-compose up -d
-
-You should now be able to conect to the pynx584 Docker container via its exposed port (default :code:`5007`).
+ $ docker compose up -d --build
 
 Config
 ------
@@ -110,6 +98,12 @@ it with zone names::
  # short period of time)
  # Defaults to 120 seconds
  # idle_time_heartbeat_seconds = 20
+
+ # The controller sets the panel clock from local server time on startup.
+ # Repeat every N full days (24 hours each). Use a positive integer.
+ # Omit this option or set it to 0 to disable periodic updates.
+ # Restart the server after changing the interval.
+ # time_sync_interval_days = 7
 
  [email]
  fromaddr = security@foo.com

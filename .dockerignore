@@ -1,0 +1,10 @@
+*
+!setup.py
+!nx584_server
+!nx584_client
+!nx584/
+!nx584/*.py
+!.docker/
+!.docker/entrypoint.sh
+**/__pycache__/
+**/*.ini
