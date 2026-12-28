@@ -70,15 +70,19 @@ def index_partitions():
 @app.route('/command')
 def command():
     args = flask.request.args
+    number = args.get('partition', '1')
+    if len(args.getlist('partition')) > 1 or not re.fullmatch('[1-8]', number):
+        return flask.jsonify(error='Expected a single partition from 1 to 8'), 400
+    partition = int(number)
     if args.get('cmd') == 'arm':
         if args.get('type') == 'stay':
-            CONTROLLER.arm_stay(int(args.get('partition', 1)))
+            CONTROLLER.arm_stay(partition)
         elif args.get('type') == 'exit':
-            CONTROLLER.arm_exit(int(args.get('partition', 1)))
+            CONTROLLER.arm_exit(partition)
         else:
-            CONTROLLER.arm_auto(int(args.get('partition', 1)))
+            CONTROLLER.arm_auto(partition)
     elif args.get('cmd') == 'disarm':
-        CONTROLLER.disarm(args.get('master_pin'), int(args.get('partition', 1)))
+        CONTROLLER.disarm(args.get('master_pin'), partition)
     return flask.Response()
 
 

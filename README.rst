@@ -53,7 +53,13 @@ Once that is running, you should be able to do something like this::
 
  # Disarm
  $ nx584_client disarm --master 1234
- 
+
+Arm and disarm commands target one partition, defaulting to partition 1.
+Use a number from 1 through 8 for ``--partition`` or the ``partition`` parameter
+of ``/command``. For example, ``nx584_client arm-stay --partition 3`` selects
+only partition 3. If an existing automation supplies a bit mask, change it
+to the partition number before upgrading.
+
 Install via Docker Compose
 **************************
 In ``docker-compose.yml``, set ``CONNECT`` for TCP or configure ``SERIAL``,

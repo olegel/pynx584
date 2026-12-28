@@ -14,8 +14,8 @@ def parse_args():
     parser.add_argument('command')
     parser.add_argument('--zone', default=None, type=int,
                         help='Zone number for zone-related commands')
-    parser.add_argument('--partition', default=None, type=int,
-                        help='Partition number for partition-related commands')
+    parser.add_argument('--partition', type=int, choices=range(1, 9),
+                        help='Partition number (default 1 for arm and disarm)')
     parser.add_argument('--user', default=None, type=int,
                         help='User number for user-related commands')
     parser.add_argument('--master', default=None,
@@ -45,14 +45,14 @@ def do_arm(clnt, args):
         mode = 'exit'
     else:
         mode = 'auto'
-    clnt.arm(mode, int(args.partition or 1))
+    clnt.arm(mode, args.partition if args.partition is not None else 1)
 
 
 def do_disarm(clnt, args):
     if not args.master:
         print('Master pin required')
         return
-    clnt.disarm(args.master, args.partition)
+    clnt.disarm(args.master, args.partition if args.partition is not None else 1)
 
 
 def do_summary(clnt, args):

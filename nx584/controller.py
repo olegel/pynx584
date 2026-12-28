@@ -33,6 +33,18 @@ def make_ascii(data):
     return ''.join(data_chars)
 
 
+def _partition_index(partition):
+    """Convert a public partition number to the zero-based status index."""
+    if type(partition) is not int or not 1 <= partition <= 8:
+        raise ValueError('Partition must be an integer from 1 to 8')
+    return partition - 1
+
+
+def _partition_mask(partition):
+    """Keypad commands take a bit mask. Select exactly one partition."""
+    return 1 << _partition_index(partition)
+
+
 def make_pin_buffer(digits):
     pinbuf = []
     for i in range(0, 6, 2):
@@ -484,18 +496,18 @@ class NXController(object):
         self._queue.append([0x24, number - 1])
 
     def arm_stay(self, partition):
-        self._queue.append([0x3E, 0x00, partition])
+        self._queue.append([0x3E, 0x00, _partition_mask(partition)])
 
     def arm_exit(self, partition):
-        self._queue.append([0x3E, 0x02, partition])
+        self._queue.append([0x3E, 0x02, _partition_mask(partition)])
 
     def arm_auto(self, partition):
-        self._queue.append([0x3D, 0x05, 0x01, 0x01])
+        self._queue.append([0x3D, 0x05, _partition_mask(partition), 0x01])
 
     def disarm(self, master_pin, partition):
         self._queue.append([0x3C] +
                            make_pin_buffer(master_pin) +
-                           [0x01, partition])
+                           [0x01, _partition_mask(partition)])
 
     def zone_bypass_toggle(self, zone):
         self._queue.append([0x3F, zone - 1])
@@ -504,7 +516,7 @@ class NXController(object):
         self._queue.append([0x28])
 
     def get_partition_status(self, partition):
-        self._queue.append([0x26, partition - 1])
+        self._queue.append([0x26, _partition_index(partition)])
 
     def set_time(self):
         now = datetime.datetime.now()

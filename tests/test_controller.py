@@ -146,6 +146,59 @@ class TestController(unittest.TestCase):
                              [e['zone_flags'] for e in events])
             self.assertEqual([True, False], [e['zone_state'] for e in events])
 
+    def test_partition_command_addresses(self):
+        masks = (0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80)
+        for number, mask in enumerate(masks, start=1):
+            with self.subTest(partition=number):
+                self.ctrl._queue.clear()
+                self.ctrl.arm_stay(number)
+                self.ctrl.arm_exit(number)
+                self.ctrl.arm_auto(number)
+                self.ctrl.disarm('123456', number)
+                self.ctrl.get_partition_status(number)
+                self.assertEqual([
+                    [0x3E, 0x00, mask],
+                    [0x3E, 0x02, mask],
+                    [0x3D, 0x05, mask, 0x01],
+                    [0x3C, 0x21, 0x43, 0x65, 0x01, mask],
+                    [0x26, number - 1],
+                ], self.ctrl._queue)
+
+    def test_invalid_partition_never_queued(self):
+        for command in (self.ctrl.arm_stay, self.ctrl.arm_exit,
+                        self.ctrl.arm_auto, self.ctrl.disarm,
+                        self.ctrl.get_partition_status):
+            args = ('123456',) if command == self.ctrl.disarm else ()
+            for number in (0, -1, 9, 128, True, 1.5, None, '3'):
+                with self.subTest(command=command.__name__, partition=number):
+                    with self.assertRaises(ValueError):
+                        command(*args, number)
+        self.assertEqual([], self.ctrl._queue)
+
+    def test_partition_command_api(self):
+        with mock.patch.object(api, 'CONTROLLER', self.ctrl):
+            http = api.app.test_client()
+            for query in ('cmd=arm', 'cmd=arm&type=stay&partition=3',
+                          'cmd=arm&type=exit&partition=8',
+                          'cmd=disarm&master_pin=123456&partition=5'):
+                self.assertEqual(200, http.get('/command?' + query).status_code)
+        self.assertEqual([
+            [0x3D, 0x05, 0x01, 0x01],
+            [0x3E, 0x00, 0x04],
+            [0x3E, 0x02, 0x80],
+            [0x3C, 0x21, 0x43, 0x65, 0x01, 0x10],
+        ], self.ctrl._queue)
+
+    def test_partition_api_rejects_invalid_or_repeated_number(self):
+        with mock.patch.object(api, 'CONTROLLER', self.ctrl):
+            http = api.app.test_client()
+            for cmd in ('arm', 'disarm'):
+                for value in ('0', '-1', '9', '', 'abc', '1&partition=2'):
+                    with self.subTest(cmd=cmd, partition=value):
+                        url = '/command?cmd=%s&partition=%s' % (cmd, value)
+                        self.assertEqual(400, http.get(url).status_code)
+        self.assertEqual([], self.ctrl._queue)
+
     def _clock_controller(self, interval):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / 'config.ini'
