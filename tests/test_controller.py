@@ -165,6 +165,41 @@ class TestController(unittest.TestCase):
 
         return expected, wio
 
+    @mock.patch.object(controller.mail, 'send_system_email')
+    def test_initial_system_status_and_power_changes(self, send):
+        frame = mock.Mock(data=[1, 0, 0, 0, 0x04, 0x42, 0, 0, 0, 1])
+        with mock.patch.object(self.ctrl, 'get_partition_status') as request:
+            self.ctrl.process_msg_8(frame)
+            self.ctrl.process_msg_8(frame)
+            request.assert_called_once_with(1)
+        send.assert_not_called()
+
+        frame.data[2], frame.data[5] = 0x80, 0x40
+        self.ctrl.process_msg_8(frame)
+        self.ctrl.process_msg_8(frame)
+        frame.data[2], frame.data[5] = 0, 0x42
+        self.ctrl.process_msg_8(frame)
+        self.assertEqual(send.call_args_list, [
+            mock.call(self.ctrl._config, {'AC power on'}, {'AC fail'}),
+            mock.call(self.ctrl._config, {'AC fail'}, {'AC power on'}),
+        ])
+
+    @mock.patch.object(controller.mail, 'send_system_email')
+    def test_initial_system_status_reports_only_faults(self, send):
+        frame = mock.Mock(data=[1, 0, 0x40, 0x82, 0x04, 0x42, 0, 0, 0, 1])
+        self.ctrl.process_msg_8(frame)
+        self.ctrl.process_msg_8(frame)
+        send.assert_called_once_with(self.ctrl._config, set(),
+                                     {'Low battery', 'Expander AC failure'})
+
+    @mock.patch.object(controller.mail, 'send_system_email')
+    def test_empty_initial_system_status_is_a_baseline(self, send):
+        frame = mock.Mock(data=[1] + [0] * 9)
+        self.ctrl.process_msg_8(frame)
+        frame.data[5] = 0x02
+        self.ctrl.process_msg_8(frame)
+        send.assert_called_once_with(self.ctrl._config, set(), {'AC power on'})
+
     def test_startup_ascii(self):
         expected, wio = self._test_startup(False)
 

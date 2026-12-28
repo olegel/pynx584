@@ -158,8 +158,10 @@ For example::
  system = owner@example.org
  errors = owner@example.org, ops@example.org
 
-* ``system`` reports panel status changes, including recovery. ``errors``
-  reports newly asserted faults such as AC failure, low battery and
+* On startup, ``system`` reports only active panel and expander faults.
+  The first status report establishes the baseline for subsequent
+  notifications. After that, ``system`` reports changes, including recovery.
+* ``errors`` reports newly asserted faults such as AC failure, low battery and
   tamper. An address in both lists receives only the system message for
   a panel fault.
 * ``errors`` also reports panel connection failures, SQLite journal failures,

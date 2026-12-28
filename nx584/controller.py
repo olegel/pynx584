@@ -379,6 +379,7 @@ class NXController(object):
         self.partitions = {}
         self.users = {}
         self.system = model.System()
+        self._received_system_status = False
         ext_mgr = stevedore.extension.ExtensionManager(
             'pynx584', invoke_on_load=True, invoke_args=(self,))
         self.extensions = [ext_mgr[name] for name in ext_mgr.names()]
@@ -675,7 +676,8 @@ class NXController(object):
 
 
     def process_msg_8(self, frame):
-        errors = model.System.STATUS_FLAGS[1] + model.System.STATUS_FLAGS[2]
+        errors = set(model.System.STATUS_FLAGS[1] + model.System.STATUS_FLAGS[2])
+        errors.discard('Reserved')
         status = frame.data[1:10]
         self.system.panel_id = frame.data[0]
         orig_flags = self.system.status_flags
@@ -694,7 +696,7 @@ class NXController(object):
             level = logging.WARNING if flag in errors else logging.INFO
             LOG.log(level, 'System de-asserts %s', flag)
         for flag in asserted:
-            if flag in errors and flag != 'Reserved':
+            if flag in errors:
                 LOG.error('System asserts %s', flag, extra={'panel_fault': flag})
             else:
                 LOG.info('System asserts %s', flag)
@@ -702,8 +704,12 @@ class NXController(object):
         for ext in self.extensions:
             ext.obj.system_status(self.system)
 
-        if asserted or deasserted:
-            mail.send_system_email(self._config, deasserted, asserted)
+        # The first snapshot establishes the baseline. Keep all flags for
+        # partition discovery, but only report active faults by email.
+        notify = asserted if self._received_system_status else asserted & errors
+        self._received_system_status = True
+        if notify or deasserted:
+            mail.send_system_email(self._config, deasserted, notify)
 
         for i in range(1, 9):
             if ('Valid partition %i' % i) in asserted:
